@@ -141,6 +141,10 @@ function score(c,raw){
     if(id.length>=18&&dist(id,c.company_number)<=2)return{s:1.5,via:'close number'};
   }
   const now=nameScore(q,c.nw),old=nameScore(q,c.ow)*.95;
+  // a full exact name, current or former, ranks above look-alikes with extra words
+  const full=q.join(' ');
+  if(full&&full===c.nw.join(' '))return{s:1.2,via:'name'};
+  if(full&&full===c.ow.join(' '))return{s:1.15,via:'former name'};
   return now>=old?{s:now,via:'name'}:{s:old,via:'former name'};
 }
 
