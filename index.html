@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Company search</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#fff;--ink:#000;--mute:#555;--line:#ddd;--soft:#f4f4f4;--ok:#146c2e;--warn:#8a5300;--bad:#a51d1d}
+:root[data-theme=dark]{color-scheme:dark;--bg:#000;--ink:#fff;--mute:#aaa;--line:#333;--soft:#161616;--ok:#62d283;--warn:#e8b05a;--bad:#ff8a8a}
+#theme{float:right;font-size:.9rem;padding:6px 12px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "IBM Plex Sans",system-ui,sans-serif;overflow-wrap:anywhere}
+main{max-width:880px;margin:auto;padding:40px 16px 64px}
+h1,h2{line-height:1.2;margin:0;font-weight:600}
+h1{font-size:2rem;letter-spacing:-.02em}h2{font-size:1.1rem}
+p{margin:6px 0}.mute{color:var(--mute)}
+input,select,button,.btn{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:3px;padding:9px 12px}
+button,.btn{cursor:pointer;text-decoration:none}
+button:hover,.btn:hover{border-color:var(--ink)}
+button:disabled{opacity:.4;cursor:default}
+#q{width:100%;font-size:1.1rem;border:2px solid var(--ink);margin-top:20px;padding:14px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}
+.row select{flex:1 1 150px}
+#clear{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+#count{margin:28px 0 8px;padding-bottom:8px;border-bottom:2px solid var(--ink);font-weight:600}
+ul{list-style:none;margin:0;padding:0}
+li{padding:20px 0;border-bottom:1px solid var(--line)}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:12px 0 0}
+dt{font-size:.82rem;color:var(--mute)}dd{margin:0;font-weight:500}
+.Active{color:var(--ok)}.Under{color:var(--warn)}.Strike,.Amalgamated{color:var(--bad)}
+.cin{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px;font-variant-numeric:tabular-nums}
+.cin button,.twin button{padding:3px 10px;font-size:.9rem}
+.twin{font-size:.95rem}
+.chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}.chips button{padding:4px 12px;font-size:.92rem}
+@media(max-width:600px){.chips{flex-wrap:nowrap;overflow-x:auto;white-space:nowrap;padding:3px}}
+.why{color:var(--mute);font-size:.92rem;margin:4px 0}
+dialog{width:min(900px,94vw);max-height:90vh;padding:16px;background:var(--bg);color:var(--ink);border:2px solid var(--ink);border-radius:3px}
+dialog::backdrop{background:rgba(0,0,0,.6)}
+.scroll{overflow-x:auto;margin-top:12px}table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:.88rem}th:first-child{width:104px}
+th,td{border:1px solid var(--line);padding:8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+tr.diff td{background:var(--soft);font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<button id="theme" type="button">Dark mode</button>
+<h1>Company search</h1>
+<p class="mute">Search by name, former name or company number. Small spelling mistakes are fine.</p>
+<input id="q" type="search" maxlength="120" autocomplete="off" aria-label="Company name, former name or number" placeholder="Name or company number">
+<div class="row">
+<select id="state" aria-label="State"><option value="">All states</option></select>
+<select id="status" aria-label="Status"><option value="">All statuses</option></select>
+<button id="clear">Clear</button>
+</div>
+<p id="count" role="status">Loading companies…</p>
+<p id="pick" hidden><label>Or choose companies.csv from your device: <input id="file" type="file" accept=".csv"></label></p>
+<div id="narrow" class="chips"></div>
+<ul id="list"></ul>
+<div class="row"><button id="more" hidden>Show 20 more</button></div>
+<div class="row">
+<a class="btn" href="companies.csv" download>Download full list (CSV)</a>
+<button id="export">Download these results</button>
+</div>
+</main>
+<dialog id="cmp" aria-label="Compare companies with the same name"></dialog>
+<script>
+const $=id=>document.getElementById(id);
+const SUFFIX=new Set(['private','pvt','limited','ltd','llp']);
+let all=[],hits=[],shown=20,header=[];
+
+const words=s=>s.toLowerCase().replace(/[^a-z0-9]+/g,' ').split(' ').filter(w=>w&&!SUFFIX.has(w));
+const esc=s=>s.replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+
+function parseCSV(t){
+  const rows=[];let row=[],cell='',quoted=false;
+  t=t.replace(/^\uFEFF/,'');
+  for(let i=0;i<t.length;i++){
+    const c=t[i];
+    if(quoted){
+      if(c!=='"')cell+=c;
+      else if(t[i+1]==='"'){cell+='"';i++}
+      else quoted=false;
+    }else if(c==='"')quoted=true;
+    else if(c===','){row.push(cell);cell=''}
+    else if(c==='\n'){row.push(cell);rows.push(row);row=[];cell=''}
+    else if(c!=='\r')cell+=c;
+  }
+  if(cell||row.length){row.push(cell);rows.push(row)}
+  return rows;
+}
+
+// Edit distance where swapping two adjacent letters counts as one mistake
+function dist(a,b){
+  let prev2=[],prev=[...Array(b.length+1).keys()];
+  for(let i=1;i<=a.length;i++){
+    const cur=[i];
+    for(let j=1;j<=b.length;j++){
+      let v=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]!==b[j-1]));
+      if(i>1&&j>1&&a[i-1]===b[j-2]&&a[i-2]===b[j-1])v=Math.min(v,prev2[j-2]+1);
+      cur[j]=v;
+    }
+    prev2=prev;prev=cur;
+  }
+  return prev[b.length];
+}
+
+function wordScore(q,w){
+  if(q===w)return 1;
+  if(w.startsWith(q))return .9;
+  const allowed=q.length<4?0:q.length<7?1:2;
+  if(!allowed)return 0;
+  // compare with the whole word, and with its start while the person is still typing
+  const d=Math.min(dist(q,w),dist(q,w.slice(0,q.length))+.5);
+  return d<=allowed?.85-d*.15:0;
+}
+
+function nameScore(q,name){
+  if(!q.length||!name.length)return 0;
+  let total=0,weight=0;
+  for(const t of q){
+    const s=Math.max(...name.map(w=>wordScore(t,w)));
+    if(!s&&t!=='india')return joined(q,name);
+    const k=t==='india'?.3:1;total+=s*k;weight+=k;
+  }
+  return Math.max(total/weight,joined(q,name));
+}
+// handles "bluepeakfoods" and "blue peak"
+function joined(q,name){
+  const a=q.join(''),b=name.join('');
+  if(a.length<5)return 0;
+  if(b.startsWith(a))return .88;
+  return dist(a,b.slice(0,a.length))<=(a.length<9?1:2)?.6:0;
+}
+
+function score(c,raw){
+  const q=words(raw),id=raw.toUpperCase().replace(/[^A-Z0-9]/g,'');
+  if(/\d{4}/.test(id)){
+    if(c.company_number.includes(id))return{s:2,via:'number'};
+    if(id.length>=18&&dist(id,c.company_number)<=2)return{s:1.5,via:'close number'};
+  }
+  const now=nameScore(q,c.nw),old=nameScore(q,c.ow)*.95;
+  return now>=old?{s:now,via:'name'}:{s:old,via:'former name'};
+}
+
+function why(c,via){
+  const raw=$('q').value.trim();
+  if(!raw)return '';
+  if(via==='number')return 'Company number matches what you typed';
+  if(via==='close number')return 'Company number is off by 1 or 2 characters from what you typed';
+  const source=via==='former name'?c.old_name:c.name;
+  const list=source.split(/[^A-Za-z0-9]+/).filter(w=>w&&!SUFFIX.has(w.toLowerCase()));
+  const fixes=[];
+  for(const t of words(raw)){
+    let best='',top=0;
+    for(const w of list){const v=wordScore(t,w.toLowerCase());if(v>top){top=v;best=w}}
+    if(!best){if(t!=='india')return 'Matched on the '+via+' with spaces or spelling adjusted'}
+    else if(!best.toLowerCase().startsWith(t))fixes.push('“'+t+'” read as “'+best+'”');
+  }
+  const where=via==='former name'?'Found by its former name':'Name matches';
+  return fixes.length?where+': '+fixes.join(', '):where;
+}
+
+function card({c,via}){
+  const reason=why(c,via);
+  const cap=Number(c.paid_up_capital_inr);
+  const date=new Date(c.incorporated+'T00:00:00');
+  return `<li><h2>${esc(c.name)}</h2>
+  ${c.old_name?`<p class="mute">Formerly ${esc(c.old_name)}</p>`:''}
+  ${reason?`<p class="why">${esc(reason)}</p>`:''}
+  ${c.twins>1?`<p class="twin">${c.twins} companies have this name. <button data-compare="${esc(c.company_number)}">Compare them</button></p>`:''}
+  <dl><div><dt>State</dt><dd>${esc(c.state)}</dd></div>
+  <div><dt>Status</dt><dd class="${esc(c.status.split(' ')[0])}">${esc(c.status)}</dd></div>
+  <div><dt>Incorporated</dt><dd>${isNaN(date)?'Not available':date.toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'})}</dd></div>
+  <div><dt>Paid-up capital</dt><dd>${cap?'₹'+cap.toLocaleString('en-IN'):'Not available'}</dd></div></dl>
+  <div class="cin"><span>${esc(c.company_number)}</span><button data-copy="${esc(c.company_number)}">Copy number</button></div></li>`;
+}
+
+function compare(id){
+  const name=all.find(c=>c.company_number===id).name;
+  const set=all.filter(c=>c.name===name);
+  const fields=[['State','state'],['Status','status'],['Incorporated','incorporated'],['Paid-up capital (₹)','paid_up_capital_inr'],['Former name','old_name'],['Company number','company_number']];
+  const body=fields.map(([label,k])=>{
+    const differs=new Set(set.map(c=>c[k])).size>1;
+    return `<tr class="${differs?'diff':''}"><th scope="row">${label}</th>${set.map(c=>{
+      let v=c[k]||'None';
+      if(k==='paid_up_capital_inr'&&c[k])v=Number(c[k]).toLocaleString('en-IN');
+      if(k==='incorporated')v=new Date(v+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'});
+      return `<td>${esc(v)}</td>`}).join('')}</tr>`}).join('');
+  $('cmp').innerHTML=`<h2>${set.length} companies named ${esc(name)}</h2><p class="mute">Shaded rows are not the same for all of them. Filters are ignored here.</p><div class="scroll"><table style="min-width:${104+95*set.length}px">${body}</table></div><form method="dialog" class="row"><button>Close</button></form>`;
+  $('cmp').showModal();
+}
+
+// 4: offer one-tap filters when a search returns many results
+function narrow(){
+  const box=$('narrow');box.innerHTML='';
+  if(!$('q').value.trim()||hits.length<=5)return;
+  for(const [key,question] of [['state','Which state?'],['status','Which status?']]){
+    if($(key).value)continue;
+    const n={};hits.forEach(h=>n[h.c[key]]=(n[h.c[key]]||0)+1);
+    const options=Object.entries(n).sort((a,b)=>b[1]-a[1]);
+    if(options.length<2)continue;
+    box.innerHTML=`<strong>${question}</strong>`+options.map(([v,k])=>`<button data-key="${key}" data-value="${esc(v)}">${esc(v)} (${k})</button>`).join('');
+    return;
+  }
+}
+
+function search(){
+  if(!all.length)return;
+  const raw=$('q').value.trim(),st=$('state').value,sx=$('status').value;
+  const matched=raw?all.map(c=>({c,...score(c,raw)})).filter(h=>h.s>=.5):all.map(c=>({c,s:0}));
+  matched.sort((a,b)=>b.s-a.s||(b.c.status==='Active')-(a.c.status==='Active')||a.c.name.localeCompare(b.c.name));
+  hits=matched.filter(h=>(!st||h.c.state===st)&&(!sx||h.c.status===sx));
+  shown=20;
+  const p=new URLSearchParams();
+  if(raw)p.set('q',raw);if(st)p.set('state',st);if(sx)p.set('status',sx);
+  try{history.replaceState(null,'',p.size?'?'+p:location.pathname)}catch(e){}
+  render(matched.length);
+}
+
+function render(beforeFilters){
+  $('list').innerHTML=hits.slice(0,shown).map(card).join('');
+  $('more').hidden=hits.length<=shown;
+  $('export').disabled=!hits.length;
+  narrow();
+  if(hits.length){$('count').textContent=hits.length+(hits.length===1?' company':' companies');return}
+  $('count').textContent='No companies match.';
+  $('list').innerHTML=beforeFilters
+    ?`<li><p>${beforeFilters} found outside your state or status filter.</p><button data-reset>Remove filters</button></li>`
+    :`<li><p>${words($('q').value).length?'':'Words like Private and Ltd are ignored because almost every name has them. '}Try one distinctive word from the name, a former name, or at least 4 digits in a row from the company number.</p><button data-clear>Show all companies</button></li>`;
+}
+
+function reset(clearText){
+  $('state').value=$('status').value='';
+  if(clearText)$('q').value='';
+  search();
+}
+
+function exportCSV(){
+  const cell=v=>'"'+(/^[=+\-@]/.test(v)?"'":'')+v.replace(/"/g,'""')+'"';
+  const text=[header,...hits.map(h=>header.map(k=>h.c[k]))].map(r=>r.map(cell).join(',')).join('\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([text],{type:'text/csv'}));
+  a.download='company-results.csv';a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+
+function load(text){
+  for(const id of ['q','state','status','clear','export'])$(id).disabled=false;
+  $('pick').hidden=true;
+  const [head,...rows]=parseCSV(text);header=head;
+  all=rows.filter(r=>r.length===head.length).map(r=>{
+    const c=Object.fromEntries(head.map((k,i)=>[k,r[i].trim()]));
+    c.nw=words(c.name);c.ow=words(c.old_name);return c;
+  });
+  const count={};all.forEach(c=>count[c.name]=(count[c.name]||0)+1);
+  all.forEach(c=>c.twins=count[c.name]);
+  for(const k of ['state','status'])
+    [...new Set(all.map(c=>c[k]))].sort().forEach(v=>$(k).add(new Option(v,v)));
+  const p=new URLSearchParams(location.search);
+  for(const k of ['q','state','status'])$(k).value=p.get(k)||'';
+  search();
+}
+
+$('narrow').onclick=e=>{
+  const b=e.target.closest('button');if(!b)return;
+  $(b.dataset.key).value=b.dataset.value;search();
+};
+
+let timer;
+$('q').oninput=()=>{clearTimeout(timer);timer=setTimeout(search,150)};
+$('state').onchange=$('status').onchange=search;
+$('clear').onclick=()=>reset(true);
+$('export').onclick=exportCSV;
+$('more').onclick=()=>{shown+=20;render()};
+$('list').onclick=e=>{
+  const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.compare)compare(b.dataset.compare);
+  else if('reset' in b.dataset)reset(false);
+  else if('clear' in b.dataset)reset(true);
+  else navigator.clipboard.writeText(b.dataset.copy).then(()=>b.textContent='Copied',()=>b.textContent='Select and copy the number');
+};
+
+for(const id of ['q','state','status','clear','export'])$(id).disabled=true;
+$('file').onchange=e=>{const f=e.target.files[0];if(f)f.text().then(load)};
+fetch('companies.csv').then(r=>{if(!r.ok)throw 0;return r.text()}).then(load)
+  .catch(()=>{$('count').textContent='The company list could not be loaded, so search is off. Refresh the page to try again.';$('pick').hidden=false});
+
+// White by default; remembers the visitor's choice where the browser allows it
+function setTheme(t){
+  document.documentElement.dataset.theme=t;
+  $('theme').textContent=t==='dark'?'Light mode':'Dark mode';
+}
+let saved='light';
+try{saved=localStorage.getItem('theme')||'light'}catch(e){}
+setTheme(saved);
+$('theme').onclick=()=>{
+  const t=document.documentElement.dataset.theme==='dark'?'light':'dark';
+  setTheme(t);
+  try{localStorage.setItem('theme',t)}catch(e){}
+};
+</script>
+</body>
+</html>
